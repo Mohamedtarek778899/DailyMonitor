@@ -117,11 +117,20 @@
   }
 
   function txRow(t) {
+    const open = '<button class="row" data-act="edit-tx" data-id="' + esc(t.id) + '">';
+    if (t.type === 'move') {
+      const toS = t.to === 'savings', dir = toS ? 'Budget to savings' : 'Savings to budget';
+      return open + '<span class="dot" style="background:var(--ink2)"></span><span class="row-main"><span class="row-title">' + esc(t.note || (toS ? 'Moved to savings' : 'Moved to budget')) + '</span>' +
+        (t.note ? '<span class="row-sub"><span>' + dir + '</span></span>' : '') + '</span><span class="row-amt move">' + fmt(t.amt) + '</span></button>';
+    }
     const income = t.type === 'income', c = income ? null : catOf(t.cat);
     const title = t.note ? esc(t.note) : income ? 'Income' : esc(c.name);
-    const sub = t.note ? (income ? 'Income' : esc(c.name)) : '';
-    return '<button class="row" data-act="edit-tx" data-id="' + esc(t.id) + '"><span class="dot" style="background:' + (income ? 'var(--ok)' : catColor(c)) + '"></span>' +
-      '<span class="row-main"><span class="row-title">' + title + '</span><span class="row-sub">' + (sub ? '<span>' + sub + '</span>' : '') + (t.rid ? '<span class="pill">Monthly</span>' : '') + '</span></span>' +
+    const tb = L.effTb(t);
+    const parts = [];
+    if (t.note) parts.push(income ? 'Income' : esc(c.name));
+    if (income && tb < t.amt) parts.push(tb > 0 ? 'Budget ' + fmt(tb) + ', savings ' + fmt(t.amt - tb) : 'All to savings');
+    return open + '<span class="dot" style="background:' + (income ? 'var(--ok)' : catColor(c)) + '"></span>' +
+      '<span class="row-main"><span class="row-title">' + title + '</span><span class="row-sub">' + parts.map((p) => '<span>' + p + '</span>').join('') + (t.rid ? '<span class="pill">Monthly</span>' : '') + '</span></span>' +
       '<span class="row-amt ' + t.type + '">' + (income ? '+' : '') + fmt(t.amt) + '</span></button>';
   }
 
@@ -137,38 +146,37 @@
     const todays = state.tx.filter((t) => t.date === todayS).sort(L.sortTx);
     const dateLabel = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 
-    let label, fig, sub, over = false, warnIcon = false, cta = '';
-    if (st.budget <= 0) {
-      label = 'Spent today'; fig = fmt(st.spentToday);
-      sub = 'Set a limit for each category and Daybook will show how much you can spend each day.';
-      cta = '<button class="btn" data-tab="budget">Set budgets</button>';
-    } else if (st.remaining <= 0) {
-      over = true; warnIcon = true;
-      label = st.remaining === 0 ? 'Monthly budget used up' : 'Over the monthly budget by';
-      fig = fmt(Math.abs(st.remaining));
-      sub = 'You have spent ' + fmt(st.spentMonth) + ' of ' + fmt(st.budget) + ' EGP this month.';
-    } else if (st.leftToday < 0) {
-      over = true; warnIcon = true;
-      label = 'Over today’s allowance by'; fig = fmt(-st.leftToday, true);
+    const overBudget = st.funded && st.current <= 0;
+    const overToday = st.funded && !overBudget && st.leftToday < 0;
+    let sub, cta = '';
+    if (!st.funded) {
+      sub = 'Add your income and choose how much of it goes to your budget. Daybook then shows what you can spend each day.';
+      cta = '<button class="btn" data-act="add-income">Add income</button>';
+    } else if (overBudget) {
+      sub = (st.current === 0 ? 'Your budget is used up.' : 'You are over budget.') + ' Move money from savings or wait for your next income.';
+      if (st.savings > 0) cta = '<button class="btn" data-act="add-move" data-to="budget">Move from savings</button>';
+    } else if (overToday) {
       sub = st.tomorrow === null ? 'This is the last day of the month.' : 'Tomorrow you can spend about ' + fmt(st.tomorrow, true) + ' EGP.';
+    } else if (st.daysLeft === 1) {
+      sub = 'Last day of the month, so your whole budget is yours to spend today.';
     } else {
-      label = 'Left to spend today'; fig = fmt(st.leftToday, true);
-      sub = 'Of today’s ' + fmt(st.allowance, true) + ' EGP allowance, ' + fmt(st.spentToday) + ' spent.';
+      sub = 'Today’s allowance is ' + fmt(st.allowance, true) + ' EGP, your budget shared over the ' + st.daysLeft + ' days left this month, including today.';
     }
+    if (st.funded && !overBudget && st.reserved > 0) sub += ' ' + fmt(st.reserved, true) + ' EGP is set aside for repeating bills still due.';
 
-    let monthLine = '';
-    if (st.budget > 0) {
-      const pct = Math.min(100, Math.round((st.spentMonth / st.budget) * 100));
-      monthLine = '<hr><p class="hero-month"><b>' + (st.remaining > 0 ? fmt(st.remaining, true) + ' EGP left' : 'No budget left') + '</b> of ' + fmt(st.budget, true) + ' this month, ' +
-        plural(st.daysLeft, 'day', 'days') + ' to go including today.</p><div class="pbar" role="progressbar" aria-label="Month budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><i class="' + (st.remaining <= 0 ? 'over' : '') + '" style="width:' + pct + '%"></i></div>';
-    }
+    const leftBlock = !st.funded ? '' :
+      '<div class="hero-stat' + (overToday ? ' over' : '') + '"><p class="k">' + (overToday ? 'Over today’s allowance by' : 'Left to spend today') + '</p><p class="v">' +
+      fmt(overBudget ? 0 : overToday ? -st.leftToday : st.leftToday, true) + ' <small>EGP</small></p></div>';
 
-    const hero = '<section class="panel hero' + (over ? ' over' : '') + '" aria-label="Today">' +
-      '<p class="hero-label">' + (warnIcon ? ICON.warn : '') + esc(label) + '</p>' +
-      '<p class="hero-fig"><span class="num">' + esc(fig) + '</span><span class="unit">EGP</span></p>' +
+    const hero = '<section class="panel hero' + (overBudget ? ' over' : '') + '" aria-label="Current budget">' +
+      '<p class="hero-label">' + (overBudget ? ICON.warn : '') + 'Current budget</p>' +
+      '<p class="hero-fig"><span class="num">' + esc(fmt(st.current, true)) + '</span><span class="unit">EGP</span></p>' +
+      '<div class="hero-stats"><div class="hero-stat"><p class="k">Spent today</p><p class="v">' + fmt(st.spentToday) + ' <small>EGP</small></p></div>' + leftBlock + '</div>' +
       '<p class="hero-sub">' + esc(sub) + '</p>' + cta +
-      '<div class="ruler">' + dayBars(month, st.pace, 56) + '<div class="axis"><span>1 ' + esc(now.toLocaleDateString('en-GB', { month: 'short' })) + '</span><span>' + esc(String(st.dim)) + '</span></div>' + paceLegend(st.pace) + '</div>' +
-      monthLine + '</section>';
+      '<div class="ruler">' + dayBars(month, st.pace, 56) + '<div class="axis"><span>1 ' + esc(now.toLocaleDateString('en-GB', { month: 'short' })) + '</span><span>' + esc(String(st.dim)) + '</span></div>' + paceLegend(st.pace) + '</div></section>';
+
+    const savingsCard = '<section class="card" aria-label="Savings"><button class="card-main" data-tab="savings"><span class="k">Savings</span><span class="v">' + fmt(st.savings, true) + ' <small>EGP</small></span></button>' +
+      '<button class="btn small ghost" data-act="add-move">Move money</button></section>';
 
     let banner = '';
     const lb = state.settings.lastBackup;
@@ -177,13 +185,12 @@
         '<div class="row-actions"><button class="btn small" data-tab="more">Back up now</button><button class="btn small ghost" data-act="backup-later">Remind me in a week</button></div></div>';
     }
 
-    const spentToday = L.sumAmt(todays.filter((t) => t.type === 'expense'));
     const list = todays.length
       ? '<div class="list">' + todays.map(txRow).join('') + '</div>'
       : '<p class="empty">Nothing logged today. Tap the + button to add what you spend or earn.</p>';
 
-    return '<h1 class="page-title">' + esc(dateLabel) + '</h1>' + hero + banner +
-      '<section class="section"><div class="section-head"><h2>Today’s entries</h2>' + (spentToday ? '<span class="sum">Spent ' + fmt(spentToday) + ' EGP</span>' : '') + '</div>' + list + '</section>';
+    return '<h1 class="page-title">' + esc(dateLabel) + '</h1>' + hero + savingsCard + banner +
+      '<section class="section"><div class="section-head"><h2>Today’s entries</h2></div>' + list + '</section>';
   }
 
   // ---------------------------------------------------------------- History
@@ -221,9 +228,10 @@
   function viewHistory() {
     const h = histHTML();
     const catOpts = '<option value="">All categories</option>' + state.cats.map((c) => '<option value="' + esc(c.id) + '"' + (ui.fcat === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('');
+    const opt = (v, t) => '<option value="' + v + '"' + (ui.ftype === v ? ' selected' : '') + '>' + t + '</option>';
     return '<h1 class="page-title">History</h1>' + monthNav() +
       '<div class="filters"><label class="search"><span class="sr">Search entries</span><input type="search" id="q" placeholder="Search notes, categories or amounts" value="' + esc(ui.q) + '" autocomplete="off"></label>' +
-      '<label><span class="sr">Type</span><select id="ftype"><option value="all"' + (ui.ftype === 'all' ? ' selected' : '') + '>Expenses and income</option><option value="expense"' + (ui.ftype === 'expense' ? ' selected' : '') + '>Expenses only</option><option value="income"' + (ui.ftype === 'income' ? ' selected' : '') + '>Income only</option></select></label>' +
+      '<label><span class="sr">Type</span><select id="ftype">' + opt('all', 'All entries') + opt('expense', 'Expenses only') + opt('income', 'Income only') + opt('move', 'Savings moves only') + '</select></label>' +
       '<label><span class="sr">Category</span><select id="fcat">' + catOpts + '</select></label></div>' +
       '<p class="sumline" id="hsum">' + h.sum + '</p><div id="hlist">' + h.list + '</div>';
   }
@@ -240,20 +248,14 @@
 
   // ---------------------------------------------------------------- Budget
   function viewBudget() {
-    const m = ui.month, totals = L.categoryTotals(state, m), budget = L.totalBudget(state);
-    const spentAll = L.sumAmt(L.expensesIn(state, m));
-    const budgeted = state.cats.reduce((s, c) => s + (state.budgets[c.id] ? (totals[c.id] || 0) : 0), 0);
-    const unbudgeted = spentAll - budgeted;
-    let summary;
-    if (budget > 0) {
-      const left = budget - spentAll, pct = Math.min(100, Math.round((spentAll / budget) * 100)), lvl = L.budgetStatus(spentAll, budget).level;
-      summary = '<p class="muted" style="margin-top:14px">' + (left >= 0 ? 'Left this month' : 'Over budget by') + '</p>' +
-        '<p class="big-fig' + (left < 0 ? ' over' : '') + '">' + fmt(Math.abs(left), true) + ' <small>EGP</small></p>' +
-        '<p class="sumline">Spent ' + fmt(spentAll, true) + ' of ' + fmt(budget, true) + ' EGP in total.</p>' +
-        '<span class="meter" style="margin-top:10px" role="progressbar" aria-label="Month budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><i class="' + (lvl === 'ok' ? '' : lvl) + '" style="width:' + pct + '%"></i></span>';
-    } else {
-      summary = '<p class="empty">Set a monthly limit for each category below. Together they make your total budget and your daily allowance.</p>';
-    }
+    const m = ui.month, totals = L.categoryTotals(state, m), bal = L.balances(state, todayStr());
+    const fl = L.monthFlows(state, m);
+    const flowParts = [fmt(fl.added, true) + ' EGP added to the budget', fmt(fl.spent, true) + ' EGP spent'];
+    if (fl.out) flowParts.push(fmt(fl.out, true) + ' EGP moved to savings');
+    const summary = '<p class="muted" style="margin-top:14px">In the budget now</p>' +
+      '<p class="big-fig' + (bal.budget < 0 ? ' over' : '') + '">' + fmt(bal.budget, true) + ' <small>EGP</small></p>' +
+      '<p class="sumline">In ' + esc(L.monthLabel(m)) + ': ' + esc(flowParts.join(', ')) + '.</p>' +
+      '<div class="btn-row"><button class="btn ghost" data-act="add-income">Add income</button><button class="btn ghost" data-act="add-move">Move money</button></div>';
 
     const rows = state.cats.map((c) => {
       const spent = totals[c.id] || 0, limit = state.budgets[c.id] || 0, s = L.budgetStatus(spent, limit);
@@ -264,14 +266,32 @@
       else status = fmt(limit - spent) + ' EGP left';
       return '<button class="brow" data-act="edit-cat" data-id="' + esc(c.id) + '"><span class="brow-top"><span class="dot" style="background:' + catColor(c) + '"></span><span class="brow-name">' + esc(c.name) + '</span>' +
         '<span class="brow-nums">' + fmt(spent, true) + (limit ? ' <small>of ' + fmt(limit, true) + '</small>' : '') + '</span></span>' +
-        (limit ? '<span class="meter" role="meter" aria-label="' + esc(c.name) + ' budget used" aria-valuemin="0" aria-valuemax="' + limit + '" aria-valuenow="' + spent + '"><i class="' + (s.level === 'ok' ? '' : s.level) + '" style="width:' + Math.min(100, Math.round(s.pct * 100)) + '%"></i></span>' : '') +
+        (limit ? '<span class="meter" role="meter" aria-label="' + esc(c.name) + ' limit used" aria-valuemin="0" aria-valuemax="' + limit + '" aria-valuenow="' + spent + '"><i class="' + (s.level === 'ok' ? '' : s.level) + '" style="width:' + Math.min(100, Math.round(s.pct * 100)) + '%"></i></span>' : '') +
         '<span class="brow-status ' + (s.level === 'over' || s.level === 'near' ? s.level : '') + '">' + status + '</span></button>';
     }).join('');
 
     return '<h1 class="page-title">Budget</h1>' + monthNav() + summary +
-      (unbudgeted > 0 && budget > 0 ? '<p class="hint">' + fmt(unbudgeted, true) + ' EGP went to categories without a limit. It still counts as spending.</p>' : '') +
-      '<section class="section"><div class="section-head"><h2>Categories</h2></div><p class="hint" style="margin:0 0 6px">Limits repeat every month. Tap a category to change its name or limit.</p><div class="list">' + rows + '</div>' +
+      '<section class="section"><div class="section-head"><h2>Spending by category</h2></div><p class="hint" style="margin:0 0 6px">Limits are optional. They warn you when a category fills up and do not change your budget. Tap a category to set a monthly limit or rename it.</p><div class="list">' + rows + '</div>' +
       '<div class="btn-row"><button class="btn ghost" data-act="add-cat">Add category</button></div></section>';
+  }
+
+  // ---------------------------------------------------------------- Savings
+  function viewSavings() {
+    const today = todayStr(), bal = L.balances(state, today);
+    const list = L.savingsEntries(state).filter((t) => t.date <= today).slice(0, 60);
+    const rows = list.map((t) => {
+      const d = L.savingsDelta(t), plus = d > 0;
+      const title = t.note || (t.type === 'income' ? 'Income' : t.to === 'savings' ? 'Moved from budget' : 'Moved to budget');
+      const how = t.type === 'income' ? 'saved from income' : t.to === 'savings' ? 'from budget' : 'to budget';
+      return '<button class="row" data-act="edit-tx" data-id="' + esc(t.id) + '"><span class="dot" style="background:' + (plus ? 'var(--ok)' : 'var(--ink2)') + '"></span><span class="row-main"><span class="row-title">' + esc(title) + '</span>' +
+        '<span class="row-sub">' + esc(dayLabel(t.date) + ', ' + how) + '</span></span><span class="row-amt ' + (plus ? 'income' : 'move') + '">' + (plus ? '+' : '−') + fmt(Math.abs(d)) + '</span></button>';
+    }).join('');
+    return '<h1 class="page-title">Savings</h1>' +
+      '<p class="muted" style="margin-top:14px">Saved so far</p><p class="big-fig">' + fmt(bal.savings, true) + ' <small>EGP</small></p>' +
+      '<p class="hint">Savings are kept apart from your daily budget and never count towards what you can spend today. To save new money, add it as income and choose None or Part of it for the budget. The rest goes here.</p>' +
+      '<div class="btn-row"><button class="btn" data-act="add-income" data-split="none">Add income to savings</button><button class="btn ghost" data-act="add-move">Move money</button></div>' +
+      '<section class="section"><div class="section-head"><h2>Savings activity</h2></div>' +
+      (rows ? '<div class="list">' + rows + '</div>' : '<p class="empty">Nothing saved yet. Income you do not put in the budget, and money you move from the budget, will show up here.</p>') + '</section>';
   }
 
   // ---------------------------------------------------------------- Insights
@@ -298,13 +318,14 @@
     // day by day
     if (spent) {
       const series = L.dailySeries(state, m), st = L.safeToSpend(state, now);
-      const pace = L.totalBudget(state) > 0 ? L.totalBudget(state) / dim : 0;
+      const mb = L.monthBudget(state, m, now), pace = mb > 0 ? mb / dim : 0;
       const peak = series.reduce((a, b) => (b.amt > a.amt ? b : a), series[0]);
       const counted = isCur ? now.getDate() : dim;
       let forecast = '';
-      if (isCur && now.getDate() >= 5 && st.budget > 0) {
-        const proj = L.forecast(state, now).projected, diff = Math.abs(st.budget - proj);
-        forecast = '<hr><p class="hero-month">At this pace you will spend about <b>' + fmt(proj, true) + ' EGP</b> by the end of the month, ' + fmt(diff, true) + ' EGP ' + (proj <= st.budget ? 'under' : 'over') + ' your budget. Repeating entries count once.</p>';
+      if (isCur && now.getDate() >= 5 && st.funded) {
+        const f = L.forecast(state, now), end = st.current - f.toCome;
+        forecast = '<hr><p class="hero-month">At this pace you will spend about <b>' + fmt(f.projected, true) + ' EGP</b> this month. ' +
+          (end >= 0 ? 'Your budget would end the month with about ' + fmt(end, true) + ' EGP left.' : 'Your budget would run short by about ' + fmt(-end, true) + ' EGP.') + ' Repeating entries count once.</p>';
       }
       html += '<section class="section"><div class="section-head"><h2>Day by day</h2></div><div class="panel chart"><div class="chart-note"><span>Busiest day: <b>' + esc(dayLabel(peak.date)) + '</b>, ' + fmt(peak.amt) + ' EGP</span><span>Average <b>' + fmt(spent / counted, true) + '</b> a day</span></div>' +
         dayBars(m, pace, 110) + '<div class="axis"><span>1</span><span>' + dim + '</span></div>' + paceLegend(pace) + forecast + '</div>' +
@@ -315,7 +336,7 @@
     // biggest
     const top = L.topExpenses(state, m, 5);
     let out = html;
-    if (top.length) out +='<section class="section"><div class="section-head"><h2>Biggest expenses</h2></div><div class="list">' + top.map(txRow).join('') + '</div></section>';
+    if (top.length) out += '<section class="section"><div class="section-head"><h2>Biggest expenses</h2></div><div class="list">' + top.map(txRow).join('') + '</div></section>';
 
     // compare
     const cmp = L.compareMonths(state, m);
@@ -343,15 +364,18 @@
     const lb = state.settings.lastBackup, theme = state.settings.theme;
     const recRows = recs.map((r) => {
       const c = r.type === 'expense' ? catOf(r.cat) : null;
+      let extra = '';
+      if (c && r.note) extra = ', ' + esc(c.name);
+      if (r.type === 'income' && Number.isInteger(r.tb) && r.tb < r.amt) extra = ', ' + (r.tb ? fmt(r.tb) + ' to budget' : 'all to savings');
       return '<button class="row" data-act="edit-rec" data-id="' + esc(r.id) + '"><span class="dot" style="background:' + (c ? catColor(c) : 'var(--ok)') + '"></span><span class="row-main"><span class="row-title">' + esc(r.note || (c ? c.name : 'Income')) +
-        '</span><span class="row-sub">Day ' + r.day + ' of each month' + (c && r.note ? ', ' + esc(c.name) : '') + '</span></span><span class="row-amt ' + r.type + '">' + (r.type === 'income' ? '+' : '') + fmt(r.amt) + '</span></button>';
+        '</span><span class="row-sub">Day ' + r.day + ' of each month' + extra + '</span></span><span class="row-amt ' + r.type + '">' + (r.type === 'income' ? '+' : '') + fmt(r.amt) + '</span></button>';
     }).join('');
     const radio = (v, t) => '<label><input type="radio" name="theme" value="' + v + '"' + (theme === v ? ' checked' : '') + '><span>' + t + '</span></label>';
     return '<h1 class="page-title">More</h1>' +
       '<section class="section"><div class="section-head"><h2>Repeating entries</h2></div><p class="hint" style="margin-top:0">Rent, subscriptions, salary. They are added on their day each month, and Daybook catches up if you open it later.</p>' +
       (recRows ? '<div class="list">' + recRows + '</div>' : '') + '<div class="btn-row"><button class="btn ghost" data-act="add-rec">Add repeating entry</button></div></section>' +
       '<section class="section"><div class="section-head"><h2>Backup and sync</h2></div>' +
-      '<p class="hint" style="margin-top:0">Your entries are stored only in this browser on this device. To use Daybook on your phone and your computer, download a backup on one, then open it on the other with Import backup and choose Merge. Merge keeps the newest version of each entry, and deletions carry over. Budget limits come from the device that changed them last.</p>' +
+      '<p class="hint" style="margin-top:0">Your entries are stored only in this browser on this device. To use Daybook on your phone and your computer, download a backup on one, then open it on the other with Import backup and choose Merge. Merge keeps the newest version of each entry, and deletions carry over. Category limits come from the device that changed them last.</p>' +
       '<p class="hint">' + (lb ? 'Last backup: ' + daysAgo(lb) + '.' : 'You have not made a backup yet.') + '</p>' +
       '<div class="btn-row"><button class="btn" data-act="export">Download backup</button>' + (canShareFiles() ? '<button class="btn ghost" data-act="share">Share backup</button>' : '') +
       '<button class="btn ghost" data-act="import-pick">Import backup</button><button class="btn ghost" data-act="csv">Export as spreadsheet (CSV)</button></div>' +
@@ -367,6 +391,8 @@
     const s = $('#sheet');
     s.innerHTML = html;
     if (!s.open) s.showModal();
+    const f = $('form', s);
+    if (f) updateSplit(f);
     const el = focusSel && $(focusSel, s);
     if (el) el.focus();
   }
@@ -380,14 +406,49 @@
   const typeSeg = (type) => '<div class="seg" role="radiogroup" aria-label="Type"><label><input type="radio" name="type" value="expense"' + (type === 'expense' ? ' checked' : '') + '><span>Expense</span></label><label><input type="radio" name="type" value="income"' + (type === 'income' ? ' checked' : '') + '><span>Income</span></label></div>';
   const centsToInput = (p) => String(p / 100);
 
-  function sheetTx(id) {
+  // "How much of this income goes to the budget?" (the rest goes to savings)
+  function splitField(total, tb, hidden) {
+    const mode = tb === undefined ? (state.settings.lastSplit || 'all') : tb >= total ? 'all' : tb <= 0 ? 'none' : 'part';
+    const r = (v, label) => '<label><input type="radio" name="split" value="' + v + '"' + (mode === v ? ' checked' : '') + '><span>' + label + '</span></label>';
+    return '<fieldset class="field" id="split-field"' + (hidden ? ' hidden' : '') + '><legend>How much goes to your budget?</legend>' +
+      '<div class="seg">' + r('all', 'All of it') + r('part', 'Part of it') + r('none', 'None') + '</div>' +
+      '<label class="field" id="part-wrap"' + (mode === 'part' ? '' : ' hidden') + '><span class="lbl">Amount for the budget (EGP)</span><input name="part" id="part" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(mode === 'part' ? centsToInput(tb) : '') + '"></label>' +
+      '<p class="hint" id="split-note" style="margin:0"></p></fieldset>';
+  }
+  function updateSplit(form) {
+    const sf = $('#split-field', form);
+    if (!sf || sf.hidden) return;
+    const checked = $('input[name=split]:checked', form), mode = checked ? checked.value : 'all';
+    $('#part-wrap', form).hidden = mode !== 'part';
+    const note = $('#split-note', form), amt = L.parseAmount(form.elements.amt.value);
+    if (!(amt > 0)) { note.textContent = mode === 'all' ? 'All of it goes to your budget.' : mode === 'none' ? 'All of it goes to savings.' : 'Choose how much goes to the budget. The rest goes to savings.'; return; }
+    const tb = mode === 'all' ? amt : mode === 'none' ? 0 : L.parseAmount(form.elements.part.value);
+    if (Number.isNaN(tb)) { note.textContent = 'Enter how much goes to the budget. The rest goes to savings.'; return; }
+    if (tb > amt) { note.textContent = 'The budget part cannot be more than the income.'; return; }
+    note.textContent = 'Budget gets ' + fmt(tb) + ' EGP and savings get ' + fmt(amt - tb) + ' EGP.';
+  }
+  function readSplit(fd, amt) {
+    const mode = String(fd.get('split') || 'all');
+    if (mode === 'none') return { ok: true, tb: 0, mode };
+    if (mode === 'part') {
+      const p = L.parseAmount(fd.get('part'));
+      if (!(p > 0) || p > amt) return { ok: false, msg: 'Enter how much goes to the budget: more than 0 and at most ' + fmt(amt) + ' EGP. Choose None to save all of it.' };
+      return { ok: true, tb: p, mode };
+    }
+    return { ok: true, tb: amt, mode: 'all' };
+  }
+
+  function sheetTx(id, preset) {
     const t = id ? state.tx.find((x) => x.id === id) : null;
     if (id && !t) return;
+    if (t && t.type === 'move') { sheetMove(t.id); return; }
     ui.edit = t ? t.id : null;
     ui.noteIdx = L.noteIndex(state);
-    const type = t ? t.type : 'expense';
+    const type = t ? t.type : (preset && preset.type) || 'expense';
+    if (!t && preset && preset.split) state.settings.lastSplit = preset.split; // shown as the starting choice; saved only when an entry is added
     const sel = t ? t.cat : (state.cats.some((c) => c.id === state.settings.lastCat) ? state.settings.lastCat : state.cats[0].id);
     openSheet('<form class="sheet-body" id="f-tx" novalidate data-touched="' + (t ? '1' : '') + '">' + head(t ? 'Edit entry' : 'Add entry') + typeSeg(type) + amountField(t ? centsToInput(t.amt) : '', true) +
+      splitField(t ? t.amt : 0, t && t.type === 'income' ? L.effTb(t) : undefined, type !== 'income') +
       '<fieldset class="field" id="cat-field"' + (type === 'income' ? ' hidden' : '') + '><legend>Category</legend><div class="chips">' + chipsHtml(sel) + '</div></fieldset>' +
       '<label class="field"><span class="lbl">Note</span><input name="note" id="note" list="notes" maxlength="80" autocomplete="off" placeholder="Optional, like lunch or taxi" value="' + esc(t ? t.note : '') + '"></label>' +
       '<datalist id="notes">' + ui.noteIdx.list.map((n) => '<option value="' + esc(n) + '"></option>').join('') + '</datalist>' +
@@ -404,18 +465,26 @@
     if (!(amt > 0)) return formFail('Enter an amount above 0, like 45 or 45.50.', '#amt');
     if (amt > L.MAX_AMT) return formFail('That amount is too large.', '#amt');
     if (!L.isDate(date)) return formFail('Pick a valid date.', '#date');
-    let cat = '';
+    let cat = '', split = null;
     if (type === 'expense') { cat = String(fd.get('cat') || ''); if (!state.cats.some((c) => c.id === cat)) return formFail('Pick a category.'); }
+    else { split = readSplit(fd, amt); if (!split.ok) return formFail(split.msg, '#part'); }
     const note = String(fd.get('note') || '').trim().slice(0, 80), now = Date.now(), editing = ui.edit;
     if (editing) {
       const t = state.tx.find((x) => x.id === editing);
-      if (t) Object.assign(t, { type, amt, cat, note, date, updatedAt: now });
+      if (t) { Object.assign(t, { type, amt, cat, note, date, updatedAt: now }); if (split) t.tb = split.tb; else delete t.tb; }
     } else {
-      state.tx.push({ id: L.uid(), type, amt, cat, note, date, ts: now, updatedAt: now });
+      const t = { id: L.uid(), type, amt, cat, note, date, ts: now, updatedAt: now };
+      if (split) t.tb = split.tb;
+      state.tx.push(t);
     }
     if (cat) state.settings.lastCat = cat;
+    if (split) state.settings.lastSplit = split.mode;
     save(); closeSheet(); render();
-    toast(editing ? 'Entry updated' : type === 'income' ? 'Added income of ' + fmt(amt) + ' EGP' : 'Added ' + fmt(amt) + ' EGP to ' + catOf(cat).name);
+    let msg;
+    if (editing) msg = 'Entry updated';
+    else if (type === 'income') msg = split.tb >= amt ? 'Added ' + fmt(amt) + ' EGP to your budget' : split.tb <= 0 ? 'Added ' + fmt(amt) + ' EGP to savings' : fmt(split.tb) + ' EGP to budget, ' + fmt(amt - split.tb) + ' EGP to savings';
+    else msg = 'Added ' + fmt(amt) + ' EGP to ' + catOf(cat).name;
+    toast(msg);
     return true;
   }
 
@@ -426,6 +495,42 @@
     state.tomb[id] = Date.now();
     save(); closeSheet(); render();
     toast('Entry deleted', { label: 'Undo', fn: () => { delete state.tomb[id]; t.updatedAt = Date.now(); state.tx.push(t); save(); render(); } });
+  }
+
+  // Move money between the budget and savings
+  function sheetMove(id, preset) {
+    const t = id ? state.tx.find((x) => x.id === id && x.type === 'move') : null;
+    if (id && !t) return;
+    ui.edit = t ? t.id : null;
+    const to = t ? t.to : (preset && preset.to) || 'savings';
+    const bal = L.balances(state, todayStr(), t ? t.id : undefined);
+    openSheet('<form class="sheet-body" id="f-move" novalidate>' + head(t ? 'Edit move' : 'Move money') +
+      '<div class="seg" role="radiogroup" aria-label="Direction"><label><input type="radio" name="to" value="savings"' + (to === 'savings' ? ' checked' : '') + '><span>Budget to savings</span></label><label><input type="radio" name="to" value="budget"' + (to === 'budget' ? ' checked' : '') + '><span>Savings to budget</span></label></div>' +
+      '<p class="sheet-text small">Budget has <b>' + fmt(bal.budget) + ' EGP</b>. Savings has <b>' + fmt(bal.savings) + ' EGP</b>.</p>' +
+      amountField(t ? centsToInput(t.amt) : '', true) +
+      '<label class="field"><span class="lbl">Note</span><input name="note" maxlength="80" autocomplete="off" placeholder="Optional" value="' + esc(t ? t.note : '') + '"></label>' +
+      '<div class="field"><label class="lbl" for="date">Date</label><div class="date-row"><input type="date" id="date" name="date" value="' + esc(t ? t.date : todayStr()) + '"><button type="button" class="btn ghost small" data-act="setdate" data-d="0">Today</button><button type="button" class="btn ghost small" data-act="setdate" data-d="-1">Yesterday</button></div></div>' +
+      '<div class="actions">' + (t ? '<button type="button" class="btn danger" data-act="del-tx" data-id="' + esc(t.id) + '">Delete</button>' : '') + '<button type="submit" class="btn save">' + (t ? 'Save changes' : 'Move money') + '</button></div></form>', '#amt');
+  }
+  function submitMove(form) {
+    const fd = new FormData(form), to = fd.get('to') === 'budget' ? 'budget' : 'savings';
+    const amt = L.parseAmount(fd.get('amt')), date = String(fd.get('date') || '');
+    if (!(amt > 0)) return formFail('Enter an amount above 0.', '#amt');
+    if (amt > L.MAX_AMT) return formFail('That amount is too large.', '#amt');
+    if (!L.isDate(date)) return formFail('Pick a valid date.', '#date');
+    const editing = ui.edit, bal = L.balances(state, date, editing || undefined);
+    const avail = to === 'savings' ? bal.budget : bal.savings;
+    if (amt > avail) return formFail((to === 'savings' ? 'Your budget' : 'Your savings') + ' has only ' + fmt(Math.max(avail, 0)) + ' EGP on that date.', '#amt');
+    const note = String(fd.get('note') || '').trim().slice(0, 80), now = Date.now();
+    if (editing) {
+      const t = state.tx.find((x) => x.id === editing);
+      if (t) Object.assign(t, { to, amt, note, date, updatedAt: now });
+    } else {
+      state.tx.push({ id: L.uid(), type: 'move', to, amt, cat: '', note, date, ts: now, updatedAt: now });
+    }
+    save(); closeSheet(); render();
+    toast(editing ? 'Move updated' : 'Moved ' + fmt(amt) + ' EGP ' + (to === 'savings' ? 'to savings' : 'to your budget'));
+    return true;
   }
 
   function sheetCat(id) {
@@ -476,7 +581,9 @@
     if (id && !r) return;
     ui.edit = r ? r.id : null;
     const type = r ? r.type : 'expense', sel = r ? r.cat : state.cats[0].id;
+    const tb = r && r.type === 'income' ? (Number.isInteger(r.tb) ? r.tb : r.amt) : undefined;
     openSheet('<form class="sheet-body" id="f-rec" novalidate>' + head(r ? 'Edit repeating entry' : 'Add repeating entry') + typeSeg(type) + amountField(r ? centsToInput(r.amt) : '', true) +
+      splitField(r ? r.amt : 0, tb, type !== 'income') +
       '<fieldset class="field" id="cat-field"' + (type === 'income' ? ' hidden' : '') + '><legend>Category</legend><div class="chips">' + chipsHtml(sel) + '</div></fieldset>' +
       '<label class="field"><span class="lbl">Name</span><input name="note" maxlength="80" autocomplete="off" placeholder="Like rent, internet or salary" value="' + esc(r ? r.note : '') + '"></label>' +
       '<label class="field"><span class="lbl">Day of the month (1 to 31)</span><input name="day" id="rday" type="number" inputmode="numeric" min="1" max="31" value="' + (r ? r.day : '') + '" placeholder="For example 1"></label>' +
@@ -490,15 +597,17 @@
     if (!(amt > 0)) return formFail('Enter an amount above 0.', '#amt');
     if (amt > L.MAX_AMT) return formFail('That amount is too large.', '#amt');
     if (!(day >= 1 && day <= 31)) return formFail('Pick a day between 1 and 31.', '#rday');
-    let cat = '';
+    let cat = '', split = null;
     if (type === 'expense') { cat = String(fd.get('cat') || ''); if (!state.cats.some((c) => c.id === cat)) return formFail('Pick a category.'); }
+    else { split = readSplit(fd, amt); if (!split.ok) return formFail(split.msg, '#part'); }
     const note = String(fd.get('note') || '').trim().slice(0, 80), now = Date.now(), editing = ui.edit;
     if (editing) {
       const r = state.rec.find((x) => x.id === editing);
-      if (r) Object.assign(r, { type, amt, cat, note, day, updatedAt: now });
+      if (r) { Object.assign(r, { type, amt, cat, note, day, updatedAt: now }); if (split) r.tb = split.tb; else delete r.tb; }
     } else {
-      const base = L.ym(new Date());
-      state.rec.push({ id: L.uid(), type, amt, cat, note, day, start: fd.get('start') === 'next' ? L.addMonths(base, 1) : base, last: '', paused: false, updatedAt: now });
+      const base = L.ym(new Date()), r = { id: L.uid(), type, amt, cat, note, day, start: fd.get('start') === 'next' ? L.addMonths(base, 1) : base, last: '', paused: false, updatedAt: now };
+      if (split) r.tb = split.tb;
+      state.rec.push(r);
     }
     L.applyRecurring(state, new Date());
     save(); closeSheet(); render(); toast(editing ? 'Repeating entry updated' : 'Repeats on day ' + day + ' of each month');
@@ -558,13 +667,13 @@
   }
 
   function wipeConfirm() {
-    openSheet('<div class="sheet-body">' + head('Delete all data?') + '<p class="sheet-text">This removes every entry, budget, category and repeating entry from this device. It cannot be undone. Download a backup first if you might want them back.</p>' +
+    openSheet('<div class="sheet-body">' + head('Delete all data?') + '<p class="sheet-text">This removes every entry, category limit, savings amount and repeating entry from this device. It cannot be undone. Download a backup first if you might want them back.</p>' +
       '<div class="actions"><button type="button" class="btn ghost" data-act="close">Cancel</button><button type="button" class="btn solid-danger" data-act="wipe-yes">Delete everything</button></div></div>');
   }
 
   // ---------------------------------------------------------------- render + events
   function render(opts) {
-    const views = { today: viewToday, history: viewHistory, budget: viewBudget, insights: viewInsights, more: viewMore };
+    const views = { today: viewToday, history: viewHistory, budget: viewBudget, savings: viewSavings, insights: viewInsights, more: viewMore };
     $('#view').innerHTML = views[ui.tab]();
     $$('#nav button').forEach((b) => { if (b.dataset.tab === ui.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     if (ui.tab === 'history') bindHistory();
@@ -580,6 +689,8 @@
     const id = el.dataset.id;
     switch (el.dataset.act) {
       case 'add': sheetTx(); break;
+      case 'add-income': sheetTx(null, { type: 'income', split: el.dataset.split }); break;
+      case 'add-move': sheetMove(null, { to: el.dataset.to }); break;
       case 'edit-tx': sheetTx(id); break;
       case 'close': closeSheet(); break;
       case 'mprev': ui.month = L.addMonths(ui.month, -1); render({ top: true }); break;
@@ -617,24 +728,36 @@
     e.preventDefault();
     const f = e.target;
     if (f.id === 'f-tx') submitTx(f);
+    else if (f.id === 'f-move') submitMove(f);
     else if (f.id === 'f-cat') submitCat(f);
     else if (f.id === 'f-rec') submitRec(f);
   });
 
   document.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.name === 'type' && t.closest('form')) { const cf = $('#cat-field'); if (cf) cf.hidden = t.value === 'income'; }
+    if (t.name === 'type' && t.closest('form')) {
+      const form = t.closest('form'), cf = $('#cat-field', form), sf = $('#split-field', form);
+      if (cf) cf.hidden = t.value === 'income';
+      if (sf) sf.hidden = t.value !== 'income';
+      updateSplit(form);
+    }
+    else if (t.name === 'split') updateSplit(t.closest('form'));
     else if (t.name === 'cat' && t.closest('#f-tx')) { t.closest('form').dataset.touched = '1'; }
     else if (t.name === 'theme') { state.settings.theme = t.value; applyTheme(); save(); }
     else if (t.id === 'file') { onFileChosen(t.files && t.files[0]); t.value = ''; }
   });
 
-  // Pick the category you used last time for the same note (until you choose one yourself).
   document.addEventListener('input', (e) => {
-    if (e.target.id === 'note' && ui.noteIdx) {
-      const form = e.target.closest('form');
+    const t = e.target, form = t.closest && t.closest('form');
+    if (form && (t.name === 'amt' || t.name === 'part')) {
+      updateSplit(form);
+      const err = $('#err', form);
+      if (err) err.textContent = ''; // the message was about the old value
+    }
+    // Pick the category you used last time for the same note (until you choose one yourself).
+    if (t.id === 'note' && ui.noteIdx) {
       if (!form || form.dataset.touched) return;
-      const c = ui.noteIdx.byKey[e.target.value.trim().toLowerCase()];
+      const c = ui.noteIdx.byKey[t.value.trim().toLowerCase()];
       const radio = c && $('input[name=cat][value="' + CSS.escape(c) + '"]', form);
       if (radio) radio.checked = true;
     }
@@ -679,5 +802,11 @@
   applyTheme();
   if (L.applyRecurring(state, new Date())) save();
   render();
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController) toast('Daybook was updated.', { label: 'Reload', fn: () => location.reload() });
+    });
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
 })();

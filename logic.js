@@ -53,7 +53,7 @@
       id: 'cat-' + name.toLowerCase(), name, slot: i, fallback: name === 'Other', updatedAt: 0,
     }));
   }
-  function defaultSettings() { return { theme: 'auto', lastBackup: 0, lastCat: '', remindAfter: 0 }; }
+  function defaultSettings() { return { theme: 'auto', lastBackup: 0, lastCat: '', remindAfter: 0, lastSplit: 'all' }; }
   function defaultState() {
     return { v: 1, updatedAt: Date.now(), budgetsAt: 0, cats: defaultCats(), tx: [], budgets: {}, rec: [], tomb: {}, settings: defaultSettings() };
   }
@@ -100,11 +100,14 @@
 
     const txMap = new Map();
     for (const t of src.tx) {
-      const ok = t && typeof t === 'object' && (t.type === 'expense' || t.type === 'income') &&
-        Number.isInteger(t.amt) && t.amt > 0 && t.amt <= MAX_AMT && isDate(t.date);
+      const typeOk = t && typeof t === 'object' &&
+        (t.type === 'expense' || t.type === 'income' || (t.type === 'move' && (t.to === 'savings' || t.to === 'budget')));
+      const ok = typeOk && Number.isInteger(t.amt) && t.amt > 0 && t.amt <= MAX_AMT && isDate(t.date);
       if (!ok) { dropped++; continue; }
       const id = str(t.id, 60) || uid();
       const rec = { id, type: t.type, amt: t.amt, cat: str(t.cat, 40), note: str(t.note, 120), date: t.date, ts: num(t.ts, 0), updatedAt: num(t.updatedAt, 0) };
+      if (t.type === 'move') rec.to = t.to;
+      if (t.type === 'income' && Number.isInteger(t.tb) && t.tb >= 0 && t.tb <= t.amt) rec.tb = t.tb;
       if (typeof t.rid === 'string' && t.rid) rec.rid = t.rid.slice(0, 60);
       const prev = txMap.get(id);
       if (!prev || rec.updatedAt > prev.updatedAt) txMap.set(id, rec);
@@ -122,7 +125,9 @@
         const ok = r && typeof r === 'object' && (r.type === 'expense' || r.type === 'income') && Number.isInteger(r.amt) && r.amt > 0 &&
           r.amt <= MAX_AMT && Number.isInteger(r.day) && r.day >= 1 && r.day <= 31 && isMonth(r.start) && str(r.id, 60);
         if (!ok) { dropped++; continue; }
-        s.rec.push({ id: r.id.slice(0, 60), type: r.type, amt: r.amt, cat: str(r.cat, 40), note: str(r.note, 120), day: r.day, start: r.start, last: isMonth(r.last) ? r.last : '', paused: r.paused === true, updatedAt: num(r.updatedAt, 0) });
+        const item = { id: r.id.slice(0, 60), type: r.type, amt: r.amt, cat: str(r.cat, 40), note: str(r.note, 120), day: r.day, start: r.start, last: isMonth(r.last) ? r.last : '', paused: r.paused === true, updatedAt: num(r.updatedAt, 0) };
+        if (r.type === 'income' && Number.isInteger(r.tb) && r.tb >= 0 && r.tb <= r.amt) item.tb = r.tb;
+        s.rec.push(item);
       }
     }
     if (src.tomb && typeof src.tomb === 'object') {
@@ -130,7 +135,7 @@
     }
     if (src.settings && typeof src.settings === 'object') {
       const t = src.settings;
-      s.settings = { theme: ['auto', 'light', 'dark'].includes(t.theme) ? t.theme : 'auto', lastBackup: num(t.lastBackup, 0), lastCat: str(t.lastCat, 40), remindAfter: num(t.remindAfter, 0) };
+      s.settings = { theme: ['auto', 'light', 'dark'].includes(t.theme) ? t.theme : 'auto', lastBackup: num(t.lastBackup, 0), lastCat: str(t.lastCat, 40), remindAfter: num(t.remindAfter, 0), lastSplit: ['all', 'part', 'none'].includes(t.lastSplit) ? t.lastSplit : 'all' };
     }
     return { ok: true, state: repair(s), dropped };
   }
@@ -174,7 +179,9 @@
         if (m === cur && day > td) break;
         const id = 'r-' + r.id + '-' + m;
         if (!state.tomb[id] && !state.tx.some((t) => t.id === id)) {
-          state.tx.push({ id, type: r.type, amt: r.amt, cat: r.type === 'expense' ? r.cat : '', note: r.note || '', date: m + '-' + pad(day), rid: r.id, ts: Date.now(), updatedAt: Date.now() });
+          const entry = { id, type: r.type, amt: r.amt, cat: r.type === 'expense' ? r.cat : '', note: r.note || '', date: m + '-' + pad(day), rid: r.id, ts: Date.now(), updatedAt: Date.now() };
+          if (r.type === 'income' && Number.isInteger(r.tb)) entry.tb = r.tb;
+          state.tx.push(entry);
           added++;
         }
         r.last = m;
@@ -202,21 +209,70 @@
     return arr;
   }
 
+  // ---------- budget and savings ----------
+  // Money lives in two pools. Income can be split: "tb" is the part that goes to the budget, the rest goes to savings.
+  // Older income entries without "tb" count fully towards the budget. A "move" shifts money between the pools.
+  const effTb = (t) => (t.type === 'income' ? (Number.isInteger(t.tb) ? Math.max(0, Math.min(t.tb, t.amt)) : t.amt) : 0);
+  const budgetDelta = (t) => (t.type === 'expense' ? -t.amt : t.type === 'income' ? effTb(t) : t.type === 'move' ? (t.to === 'budget' ? t.amt : -t.amt) : 0);
+  const savingsDelta = (t) => (t.type === 'income' ? t.amt - effTb(t) : t.type === 'move' ? (t.to === 'savings' ? t.amt : -t.amt) : 0);
+
+  // Both balances as of a date (inclusive). Entries dated later do not count yet.
+  function balances(state, upto, skipId) {
+    let budget = 0, savings = 0;
+    for (const t of state.tx) {
+      if (t.date > upto || t.id === skipId) continue;
+      budget += budgetDelta(t);
+      savings += savingsDelta(t);
+    }
+    return { budget, savings };
+  }
+
+  // What the budget held at the start of a month plus what was added during it (up to today).
+  function monthBudget(state, month, today) {
+    const [y, m] = month.split('-').map(Number);
+    const prevEnd = ymd(new Date(y, m - 1, 0));
+    const monthEnd = month + '-' + pad(daysInMonth(month));
+    const cap = ymd(today) < monthEnd ? ymd(today) : monthEnd;
+    let total = balances(state, prevEnd).budget;
+    for (const t of state.tx) if (t.type !== 'expense' && t.date.startsWith(month) && t.date <= cap) total += budgetDelta(t);
+    return total;
+  }
+
+  function monthFlows(state, month) {
+    let added = 0, out = 0;
+    for (const t of state.tx) {
+      if (!t.date.startsWith(month)) continue;
+      if (t.type === 'income') added += effTb(t);
+      else if (t.type === 'move') { if (t.to === 'budget') added += t.amt; else out += t.amt; }
+    }
+    return { added, out, spent: sumAmt(expensesIn(state, month)) };
+  }
+
+  const savingsEntries = (state) => state.tx.filter((t) => savingsDelta(t) !== 0).sort(sortTx);
+
+  // Repeating expenses of this month that have not been added yet (their day is still ahead).
+  function dueRecurring(state, month) {
+    return state.rec
+      .filter((r) => r.type === 'expense' && !r.paused && r.start <= month && !state.tx.some((t) => t.id === 'r-' + r.id + '-' + month) && !state.tomb['r-' + r.id + '-' + month])
+      .reduce((s, r) => s + r.amt, 0);
+  }
+
   function safeToSpend(state, today) {
     const month = ym(today), dim = daysInMonth(month), day = today.getDate(), todayS = ymd(today);
-    const budget = totalBudget(state);
-    const list = expensesIn(state, month);
-    const spentMonth = sumAmt(list);
-    const spentToday = sumAmt(list.filter((t) => t.date === todayS));
-    const before = spentMonth - spentToday;
+    const bal = balances(state, todayS);
+    const spentToday = sumAmt(state.tx.filter((t) => t.type === 'expense' && t.date === todayS));
+    const spentMonth = sumAmt(expensesIn(state, month).filter((t) => t.date <= todayS));
+    const reserved = dueRecurring(state, month);
     const daysLeft = dim - day + 1;
-    const remaining = budget - spentMonth;
-    const allowance = budget > 0 ? (budget - before) / daysLeft : null;
+    const funded = state.tx.some((t) => t.type !== 'expense' && budgetDelta(t) > 0);
+    const available = bal.budget + spentToday - reserved; // what today's allowance is drawn from
+    const mb = monthBudget(state, month, today);
     return {
-      budget, spentMonth, spentToday, remaining, daysLeft, dim, day, allowance,
-      leftToday: allowance === null ? null : allowance - spentToday,
-      tomorrow: daysLeft > 1 ? remaining / (daysLeft - 1) : null,
-      pace: budget > 0 ? budget / dim : 0,
+      current: bal.budget, savings: bal.savings, funded, spentToday, spentMonth, reserved, daysLeft, dim, day,
+      allowance: funded ? available / daysLeft : null,
+      leftToday: funded ? available / daysLeft - spentToday : null,
+      tomorrow: daysLeft > 1 ? (bal.budget - reserved) / (daysLeft - 1) : null,
+      pace: mb > 0 ? mb / dim : 0,
     };
   }
 
@@ -228,10 +284,9 @@
     const fixed = sumAmt(list.filter((t) => t.rid));
     const ahead = sumAmt(list.filter((t) => !t.rid && t.date > todayS));
     const everyday = sumAmt(list.filter((t) => !t.rid && t.date <= todayS));
-    const notYetAdded = state.rec
-      .filter((r) => r.type === 'expense' && !r.paused && r.start <= month && !state.tx.some((t) => t.id === 'r-' + r.id + '-' + month) && !state.tomb['r-' + r.id + '-' + month])
-      .reduce((s, r) => s + r.amt, 0);
-    return { projected: fixed + ahead + notYetAdded + (everyday / day) * dim, everyday, fixed };
+    const notYetAdded = dueRecurring(state, month);
+    const projected = fixed + ahead + notYetAdded + (everyday / day) * dim;
+    return { projected, everyday, fixed, toCome: projected - fixed - everyday };
   }
 
   function budgetStatus(spent, limit) {
@@ -292,9 +347,10 @@
   function toCSV(state) {
     const names = {};
     for (const c of state.cats) names[c.id] = c.name;
-    const rows = [['Date', 'Type', 'Category', 'Amount (EGP)', 'Note']];
+    const rows = [['Date', 'Type', 'Category', 'Amount (EGP)', 'Note', 'Budget change (EGP)', 'Savings change (EGP)']];
     state.tx.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.ts || 0) - (b.ts || 0))).forEach((t) => {
-      rows.push([t.date, t.type === 'income' ? 'Income' : 'Expense', t.type === 'income' ? '' : (names[t.cat] || ''), (t.amt / 100).toFixed(2), t.note || '']);
+      const label = t.type === 'income' ? 'Income' : t.type === 'move' ? (t.to === 'savings' ? 'Moved to savings' : 'Moved to budget') : 'Expense';
+      rows.push([t.date, label, t.type === 'expense' ? (names[t.cat] || '') : '', (t.amt / 100).toFixed(2), t.note || '', (budgetDelta(t) / 100).toFixed(2), (savingsDelta(t) / 100).toFixed(2)]);
     });
     return '﻿' + rows.map((r) => r.map((c, i) => csvCell(c, i === 2 || i === 4)).join(',')).join('\r\n');
   }
@@ -303,6 +359,7 @@
     COLOR_SLOTS, MAX_AMT, pad, ymd, ym, daysInMonth, addMonths, parseDate, monthLabel, clone, uid, isDate, isMonth,
     parseAmount, fmt, defaultState, defaultCats, defaultSettings, freeSlot, repair, validateImport, toExport, mergeStates,
     applyRecurring, sumAmt, expensesIn, incomeIn, totalBudget, categoryTotals, dailySeries, safeToSpend, forecast, budgetStatus,
+    effTb, budgetDelta, savingsDelta, balances, monthBudget, monthFlows, savingsEntries, dueRecurring,
     donutSlices, compareMonths, sortTx, topExpenses, noteIndex, toCSV,
   };
 });
